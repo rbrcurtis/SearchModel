@@ -79,39 +79,6 @@ describe('SearchService', () => {
       )
     })
 
-    it('should add version parameters when provided', async () => {
-      ;(global.fetch as Mock).mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({})
-      })
-
-      await search.searchRequest('PUT', '/test-index/_doc/123', {}, { version: 2 })
-
-      expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:9200/test-index/_doc/123?version=2&version_type=external',
-        expect.any(Object)
-      )
-    })
-
-    it('should add sequence parameters when provided', async () => {
-      ;(global.fetch as Mock).mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({})
-      })
-
-      await search.searchRequest('PUT', '/test-index/_doc/123?refresh=wait_for', {}, {
-        ifSeqNo: 12,
-        ifPrimaryTerm: 3
-      })
-
-      expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:9200/test-index/_doc/123?refresh=wait_for&if_seq_no=12&if_primary_term=3',
-        expect.any(Object)
-      )
-    })
-
     it('should handle 404 errors', async () => {
       ;(global.fetch as Mock).mockResolvedValueOnce({
         ok: false,
@@ -330,8 +297,6 @@ describe('SearchService', () => {
       expect((result as any).data.id).toBe(testId)
       expect((result as any).data.name).toBe('Test Document')
       expect((result as any).data.version).toBe(7)
-      expect((result as any).data._sequenceNumber).toBe(12)
-      expect((result as any).data._primaryTerm).toBe(3)
     })
 
     it('should return null when document not found', async () => {

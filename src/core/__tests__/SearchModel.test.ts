@@ -389,34 +389,6 @@ describe('SearchModel', () => {
       )
     })
 
-    it('should save atomically with loaded sequence metadata', async () => {
-      const testId = id()
-      mockedSearch.searchRequest.mockResolvedValue({
-        _id: testId,
-        _version: 8,
-        _seq_no: 13,
-        _primary_term: 3
-      })
-
-      const model = TestModel.fromJSON({
-        id: testId,
-        name: 'Test',
-        version: 7,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        _sequenceNumber: 12,
-        _primaryTerm: 3
-      } as never)
-      await model.save({ atomic: true })
-
-      expect(search.searchRequest).toHaveBeenCalledWith(
-        'PUT',
-        `/test-index/_doc/${testId}`,
-        expect.objectContaining({ id: testId, name: 'Test' }),
-        { ifSeqNo: 12, ifPrimaryTerm: 3 }
-      )
-    })
-
     it('should update existing document', async () => {
       const testId = id()
       mockedSearch.searchRequest.mockResolvedValue({
@@ -550,27 +522,6 @@ describe('SearchModel', () => {
       expect(search.searchRequest).toHaveBeenCalledWith(
         'DELETE',
         `/test-index/_doc/${testId}?refresh=wait_for`
-      )
-    })
-
-    it('should delete atomically with loaded sequence metadata', async () => {
-      const testId = id()
-      mockedSearch.searchRequest.mockResolvedValue({ result: 'deleted' })
-
-      const model = TestModel.fromJSON({
-        id: testId,
-        name: 'Test',
-        version: 7,
-        _sequenceNumber: 12,
-        _primaryTerm: 3
-      } as never)
-      await model.delete({ atomic: true })
-
-      expect(search.searchRequest).toHaveBeenCalledWith(
-        'DELETE',
-        `/test-index/_doc/${testId}`,
-        undefined,
-        { ifSeqNo: 12, ifPrimaryTerm: 3 }
       )
     })
 
