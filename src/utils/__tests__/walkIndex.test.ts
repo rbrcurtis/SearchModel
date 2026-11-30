@@ -197,3 +197,80 @@ describe('walkIndex index prefix', () => {
     expect(paths.some((p) => p.startsWith('/prompt/'))).toBe(false)
   })
 })
+
+describe('walkIndex paging', () => {
+  const originalFetch = global.fetch
+  const originalEnv = process.env
+
+  class PagingWalkModel extends SearchModel<PagingWalkModel> {
+    static readonly indexName = 'paging_walk'
+
+    @StringType({ required: true })
+    name!: string
+  }
+
+  const pageOf = (size: number) =>
+    Array.from({ length: size }, () => ({ _id: id(), _source: { id: id(), name: 'row' } })).map(
+      (hit) => ({ ...hit, _source: { ...hit._source, id: hit._id } })
+    )
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, ELASTICSEARCH_URL: 'http://localhost:9200' }
+  })
+
+  afterEach(() => {
+    process.env = originalEnv
+    global.fetch = originalFetch
+  })
+
+  it('processes each page before fetching the next and resumes after the last id', async () => {
+    const pages = [pageOf(100), pageOf(100), pageOf(7)]
+    const events: string[] = []
+    const requestedQueries: string[][] = []
+    let fetched = 0
+
+    global.fetch = vi.fn(async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body))
+      requestedQueries.push(body.query.bool.must.map((m: any) => m.query_string.query))
+      events.push(`fetch:${fetched}`)
+      const hits = pages[fetched++] ?? []
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ hits: { total: { value: 207 }, hits } }),
+      }
+    }) as Mock
+
+    await walkIndex(PagingWalkModel as any, ['*'], async (instance: PagingWalkModel) => {
+      events.push(`process:${instance.id}`)
+    })
+
+    const firstProcess = events.findIndex((e) => e.startsWith('process:'))
+    expect(events.indexOf('fetch:1')).toBeGreaterThan(firstProcess)
+
+    const lastOfFirstPage = events.lastIndexOf(`process:${pages[0][99]._id}`)
+    expect(events.indexOf('fetch:1')).toBeGreaterThan(lastOfFirstPage)
+    expect(events.indexOf('fetch:2')).toBeGreaterThan(events.lastIndexOf(`process:${pages[1][99]._id}`))
+
+    expect(requestedQueries[0]).toEqual(['*'])
+    expect(requestedQueries[1]).toEqual(['*', `id:{${pages[0][99]._id} TO *}`])
+    expect(requestedQueries[2]).toEqual(['*', `id:{${pages[1][99]._id} TO *}`])
+    expect(fetched).toBe(3)
+    expect(events.filter((e) => e.startsWith('process:'))).toHaveLength(207)
+  })
+
+  it('does not mutate the caller terms array', async () => {
+    const pages = [pageOf(100), pageOf(3)]
+    let fetched = 0
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ hits: { total: { value: 103 }, hits: pages[fetched++] ?? [] } }),
+    })) as Mock
+
+    const terms = ['*']
+    await walkIndex(PagingWalkModel as any, terms, async () => {})
+
+    expect(terms).toEqual(['*'])
+  })
+})

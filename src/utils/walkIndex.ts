@@ -36,15 +36,11 @@ export async function walkIndex<T extends { id: string }>(
 ): Promise<void> {
   const { concurrency = 10 } = options
   const indexName = resolveIndexName(ModelClass.indexName)
-  let lastId: string | null = null
   const size = 100
-  const instances: T[] = []
+  let lastId: string | null = null
 
   while (true) {
-    const queryTerms = [...terms]
-    if (lastId) {
-      queryTerms.push(`id:{${lastId} TO *}`)
-    }
+    const queryTerms: string[] = lastId ? [...terms, `id:{${lastId} TO *}`] : terms
 
     const results = await search.query(indexName, queryTerms, {
       limit: size,
@@ -55,17 +51,13 @@ export async function walkIndex<T extends { id: string }>(
       break
     }
 
-    for (const hit of results.hits) {
-      const instance = ModelClass.fromJSON(hit)
-      instances.push(instance)
-      lastId = instance.id
-    }
+    const instances: T[] = results.hits.map((hit) => ModelClass.fromJSON(hit))
+    lastId = instances[instances.length - 1].id
+
+    await processConcurrently(instances, concurrency, callback)
 
     if (results.hits.length < size) {
       break
     }
   }
-
-  // Process all instances with concurrency control
-  await processConcurrently(instances, concurrency, callback)
 }
