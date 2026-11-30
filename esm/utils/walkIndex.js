@@ -21,14 +21,10 @@ async function processConcurrently(items, concurrency, processor) {
 export async function walkIndex(ModelClass, terms, callback, options = {}) {
     const { concurrency = 10 } = options;
     const indexName = resolveIndexName(ModelClass.indexName);
-    let lastId = null;
     const size = 100;
-    const instances = [];
+    let lastId = null;
     while (true) {
-        const queryTerms = [...terms];
-        if (lastId) {
-            queryTerms.push(`id:{${lastId} TO *}`);
-        }
+        const queryTerms = lastId ? [...terms, `id:{${lastId} TO *}`] : terms;
         const results = await search.query(indexName, queryTerms, {
             limit: size,
             sort: 'id.keyword',
@@ -36,15 +32,12 @@ export async function walkIndex(ModelClass, terms, callback, options = {}) {
         if (results.hits.length === 0) {
             break;
         }
-        for (const hit of results.hits) {
-            const instance = ModelClass.fromJSON(hit);
-            instances.push(instance);
-            lastId = instance.id;
-        }
+        const instances = results.hits.map((hit) => ModelClass.fromJSON(hit));
+        lastId = instances[instances.length - 1].id;
+        await processConcurrently(instances, concurrency, callback);
         if (results.hits.length < size) {
             break;
         }
     }
-    await processConcurrently(instances, concurrency, callback);
 }
 //# sourceMappingURL=walkIndex.js.map
