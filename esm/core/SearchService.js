@@ -53,7 +53,24 @@ class SearchService {
         return this.signingConfig;
     }
     async signedFetch(url, options) {
+        const username = process.env.ELASTICSEARCH_USERNAME;
+        const password = process.env.ELASTICSEARCH_PASSWORD;
+        if (Boolean(username) !== Boolean(password)) {
+            throw new SearchError('ELASTICSEARCH_USERNAME and ELASTICSEARCH_PASSWORD must both be set for basic auth');
+        }
         const signingConfig = this.getSigningConfig();
+        if (username && signingConfig) {
+            throw new SearchError('Set either ELASTICSEARCH_USERNAME/ELASTICSEARCH_PASSWORD or ELASTICSEARCH_AWS_SERVICE, not both');
+        }
+        if (username) {
+            return fetch(url, {
+                ...options,
+                headers: {
+                    ...(options.headers ?? {}),
+                    Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
+                },
+            });
+        }
         if (!signingConfig) {
             return fetch(url, options);
         }

@@ -673,6 +673,8 @@ The library reads configuration from environment variables:
 - `ELASTICSEARCH_URL` - Elasticsearch/OpenSearch server URL (required, no default)
 - `DEBUG_TAGS` - Comma-separated debug tags for logging (e.g., "elasticsearch,search")
 - `ES_INDEX_PREFIX` - Optional prefix applied to every model index name (e.g., `agents_`). When set it must match `^[a-z0-9_-]+$`. When unset or empty, index names are used verbatim, preserving existing behavior.
+- `ELASTICSEARCH_USERNAME` - Optional basic-auth username; must be set with `ELASTICSEARCH_PASSWORD`.
+- `ELASTICSEARCH_PASSWORD` - Optional basic-auth password; must be set with `ELASTICSEARCH_USERNAME`.
 - `ELASTICSEARCH_AWS_SERVICE` - Optional AWS service name (`es` for OpenSearch) that enables transparent SigV4 request signing. When unset, requests are sent unsigned.
 - `AWS_REGION` - Required when `ELASTICSEARCH_AWS_SERVICE` is set; the region used to sign requests. Credentials are resolved from the standard AWS provider chain.
 
@@ -685,6 +687,10 @@ import { resolveIndexName } from 'search-model'
 
 await search.query(resolveIndexName('prompt'), ['name:x'])
 ```
+
+### Basic authentication
+
+Set `ELASTICSEARCH_USERNAME` and `ELASTICSEARCH_PASSWORD` to send HTTP Basic authentication on every request. Both variables must be set together, and basic auth cannot be combined with `ELASTICSEARCH_AWS_SERVICE`.
 
 ### AWS OpenSearch SigV4 signing
 
