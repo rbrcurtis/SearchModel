@@ -11,6 +11,7 @@ export interface SaveEvent {
 }
 export interface DeleteEvent {
     meta?: Record<string, unknown>;
+    quiet?: boolean;
 }
 export interface SaveOptions {
     wait?: boolean;
@@ -20,6 +21,7 @@ export interface SaveOptions {
 export interface DeleteOptions {
     wait?: boolean;
     requireFound?: boolean;
+    quiet?: boolean;
     meta?: Record<string, unknown>;
 }
 export declare abstract class SearchModel<T extends SearchModel<T>> {

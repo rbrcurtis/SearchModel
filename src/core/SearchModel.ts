@@ -16,7 +16,7 @@ import { resolveIndexName } from './indexName'
 import { encodeDocumentId } from '../utils/encodeDocumentId'
 import { id } from '../utils/id'
 import { ValidationError } from '../errors/ValidationError'
-import { log, logError, logWarn, debug } from '../utils/logging'
+import { logError, logWarn, debug } from '../utils/logging'
 
 export interface SearchOptions {
   limit?: number
@@ -26,15 +26,13 @@ export interface SearchOptions {
 
 export interface SaveEvent {
   updated: string[]
-  // Caller-supplied context (e.g. who/why), passed through save() to the
-  // lifecycle hooks. Not persisted on this model; hooks decide what to do
-  // with it (for example, writing an audit Event).
   meta?: Record<string, unknown>
 }
 
 export interface DeleteEvent {
   /** Caller-supplied context (e.g. the acting user), as on SaveEvent. */
   meta?: Record<string, unknown>
+  quiet?: boolean
 }
 
 export interface SaveOptions {
@@ -46,12 +44,11 @@ export interface SaveOptions {
 export interface DeleteOptions {
   wait?: boolean
   requireFound?: boolean
+  quiet?: boolean
   /** Passed to `beforeDelete` / `afterDelete` as `event.meta`. */
   meta?: Record<string, unknown>
 }
 
-// Deep compare for change tracking: === for primitives, element-wise for
-// arrays, own-key compare for plain objects, getTime() for Dates.
 function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (a instanceof Date || b instanceof Date) {
@@ -77,16 +74,11 @@ function valuesEqual(a: unknown, b: unknown): boolean {
   return aKeys.every((k) => valuesEqual(aObj[k], bObj[k]))
 }
 
-// Store a shallow copy of arrays so later in-place mutation of the live
-// array does not rewrite the recorded original value.
 function snapshotValue(value: unknown): unknown {
   if (Array.isArray(value)) return [...value]
   return value
 }
 
-// Recursively coerce every leaf of a stringMap value to a string while
-// preserving object and array structure. ES dynamic auto-mapping then indexes
-// each key, so the map stays generic and queryable by inner key at any depth.
 function stringifyMapLeaves(value: unknown): unknown {
   if (value === null || value === undefined) return value
   if (value instanceof Date) return value.toISOString()
@@ -102,16 +94,12 @@ function stringifyMapLeaves(value: unknown): unknown {
 }
 
 export abstract class SearchModel<T extends SearchModel<T>> {
-  // Abstract properties that must be implemented by subclasses
   static readonly indexName: string
 
-  // Change tracking - maps each changed field name to its original (pre-change) value
   private _changedFields: Map<string, unknown> = new Map()
 
-  // Track if this is a new document that hasn't been saved yet
   private _isNewDocument: boolean = true
 
-  // Instance properties with decorators
   @StringType({ required: true, default: () => id() })
   public id!: string
 
@@ -124,9 +112,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
   @NumberType({ required: true, default: () => 1 })
   public version!: number
 
-  // Static utility methods - removed generateId, now using ObjectID-based id() function
-
-  // Change tracking methods
   /**
    * @deprecated Prefer recordFieldChange, which records the original value
    * so afterSave can report from/to. Marks a field as changed with an
@@ -183,46 +168,31 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return this._isNewDocument
   }
 
-  // Lifecycle hooks - can be overridden by child classes
   protected async beforeSave(event: SaveEvent): Promise<boolean> {
-    // Default implementation - does nothing
     return true
   }
 
   protected async afterSave(event: SaveEvent): Promise<void> {
-    // Default implementation - does nothing
   }
 
   protected async beforeDelete(event: DeleteEvent): Promise<void> {
-    // Default implementation - does nothing
   }
 
   protected async afterDelete(event: DeleteEvent): Promise<void> {
-    // Default implementation - does nothing
   }
 
   constructor(data?: Partial<T>) {
-    // Parse StringMap and Date fields from JSON BEFORE setting properties to avoid validation errors
     const fieldMetadata = getFieldMetadata(this.constructor.prototype)
     const processedData = { ...(data as any) }
 
-    // Create a map of field types for quick lookup
-    const fieldTypeMap = new Map<string, string>()
-    for (const field of fieldMetadata) {
-      fieldTypeMap.set(field.propertyKey, field.type)
-    }
-
-    // Process special field types
     for (const field of fieldMetadata) {
       const value = processedData[field.propertyKey]
 
       if (value !== undefined && value !== null) {
-        // Convert date strings to Date objects
         if (field.type === 'date' && typeof value === 'string') {
           processedData[field.propertyKey] = new Date(value)
         }
 
-        // Coerce date-only values to YYYY-MM-DD strings
         if (field.type === 'dateOnly') {
           if (value instanceof Date) {
             processedData[field.propertyKey] = value.toISOString().split('T')[0]
@@ -231,47 +201,38 @@ export abstract class SearchModel<T extends SearchModel<T>> {
           }
         }
 
-        // Parse stringMap JSON strings to objects
         if (field.type === 'stringMap' && typeof value === 'string') {
           try {
             processedData[field.propertyKey] = JSON.parse(value)
-          } catch (e) {
-            // If JSON parsing fails, keep the original string value
-            // This shouldn't happen in normal operation
+          } catch {
+            processedData[field.propertyKey] = value
           }
         }
       }
     }
 
-    // Remove _model from incoming data - it's auto-set on save, not a real field
     delete processedData._model
 
-    // Set each property individually to trigger setters and store in private storage
     for (const [key, value] of Object.entries(processedData)) {
       ;(this as any)[key] = value
     }
 
-    // If we have data with an id and version, this is an existing document
     if ((data as any)?.id && (data as any)?.version) {
       this._isNewDocument = false
-      // Clear change tracking since this is a load, not actual changes
       this._changedFields.clear()
     }
   }
 
-  // Static factory method for creating instances from JSON data
   static fromJSON<T extends SearchModel<T>>(
     this: new (data?: Partial<T>) => T,
     properties: Partial<T>
   ): T {
-    // If properties is already an instance of this class, return it as-is
     if (properties instanceof this) {
       return properties
     }
     return new this(properties)
   }
 
-  // Generate Elasticsearch mapping from decorator metadata
   static generateMapping<T extends SearchModel<T>>(
     this: new (data?: Partial<T>) => T & { constructor: typeof SearchModel }
   ): Record<string, any> {
@@ -280,18 +241,13 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     const properties: Record<string, any> = {}
 
     for (const field of fieldMetadata) {
-      // stringMap fields are left out of the mapping so Elasticsearch dynamic
-      // auto-mapping indexes each (stringified) leaf key on its own, keeping
-      // the map generic and queryable by inner key at any depth.
       if (field.type === 'stringMap') continue
 
-      // Auto-convert fields ending with "id" or "ids" to keyword type if they're currently string type
       const fieldName = field.propertyKey
       const shouldBeKeyword =
         /ids?$/i.test(fieldName) && field.type === 'string'
 
       if (shouldBeKeyword) {
-        // Create a modified field metadata with keyword type
         const keywordField: FieldMetadata = {
           ...field,
           type: 'keyword',
@@ -304,7 +260,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       }
     }
 
-    // Always include _model as a keyword field for cross-index debugging
     properties._model = { type: 'keyword' }
 
     return {
@@ -314,7 +269,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
   }
 
-  // Convert field metadata to Elasticsearch field type
   public static getElasticsearchFieldType(field: FieldMetadata): any {
     const { type, options } = field
 
@@ -346,7 +300,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
         return { type: 'object', enabled: false }
       case 'objectArray':
         if (options && 'properties' in options && options.properties) {
-          // Use 'nested' type only if explicitly enabled via nested: true
           const useNested = options.nested === true
           return {
             type: useNested ? 'nested' : 'object',
@@ -372,25 +325,18 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
   }
 
-  // Build mapping for nested object properties
   public static buildObjectMapping(
     properties: Record<string, any>
   ): Record<string, any> {
     const mapping: Record<string, any> = {}
 
     for (const [propKey, propDef] of Object.entries(properties)) {
-      // stringMap children are omitted from the mapping for the same reason
-      // top-level stringMap fields are (see generateMapping): the value is an
-      // object, so mapping it as text rejects it at index time. Leaving it out
-      // lets Elasticsearch dynamic auto-mapping index each leaf key on its own.
       if (propDef.type === 'stringMap') continue
 
-      // Auto-convert fields ending with "id" or "ids" to keyword type if they're currently string type
       const shouldBeKeyword =
         /ids?$/i.test(propKey) && propDef.type === 'string'
 
       if (shouldBeKeyword) {
-        // Create a modified property definition with keyword type
         mapping[propKey] = this.getElasticsearchFieldType({
           propertyKey: propKey,
           type: 'keyword',
@@ -438,7 +384,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return response.acknowledged === true
   }
 
-  // Create or update Elasticsearch index with proper mapping
   static async createIndex<T extends SearchModel<T>>(
     this: new (data?: Partial<T>) => T & { constructor: typeof SearchModel }
   ): Promise<void> {
@@ -454,10 +399,8 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     )
 
     try {
-      // Generate mapping from decorators
       const mapping = SearchModel.generateMapping.call(this as any)
 
-      // Create index with mapping and settings
       const indexConfig = {
         settings: {
           number_of_shards: 1,
@@ -498,7 +441,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
   }
 
-  // Static methods for database operations
   static async create<T extends SearchModel<T>>(
     this: new (data?: Partial<T>) => T,
     properties: Partial<T>,
@@ -506,15 +448,13 @@ export abstract class SearchModel<T extends SearchModel<T>> {
   ): Promise<T> {
     const now = new Date()
 
-    // Create new instance with provided properties and timestamps
     const instance = new this({
       ...properties,
       createdAt: now,
       updatedAt: now,
-      version: 1, // New documents start with version 1
+      version: 1,
     })
 
-    // Use instance save() method to ensure proper validation and field processing
     await instance.save(options)
     return instance
   }
@@ -576,7 +516,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return await searchService.getById(this as any, id)
   }
 
-  // Apply default values to fields that are undefined
   private applyDefaults(): void {
     const fieldMetadata = getFieldMetadata(this.constructor.prototype)
     const storage = (this as any)[PRIVATE_STORAGE] || {}
@@ -585,10 +524,8 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       const value =
         storage[field.propertyKey] ?? (this as any)[field.propertyKey]
 
-      // Apply default value if field is undefined and default is provided
       if (value === undefined && field.options?.default) {
         const defaultValue = field.options.default()
-        // Set directly in storage to avoid triggering the setter
         if (!(this as any)[PRIVATE_STORAGE]) {
           Object.defineProperty(this, PRIVATE_STORAGE, {
             value: {},
@@ -602,7 +539,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
   }
 
-  // Validate required fields
   private validateRequiredFields(): void {
     const fieldMetadata = getFieldMetadata(this.constructor.prototype)
     const storage = (this as any)[PRIVATE_STORAGE] || {}
@@ -611,7 +547,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       const value =
         storage[field.propertyKey] ?? (this as any)[field.propertyKey]
 
-      // Check required fields
       if (field.options?.required && (value === undefined || value === null)) {
         throw new ValidationError({
           [field.propertyKey]: `Required field '${field.propertyKey}' is missing`,
@@ -625,7 +560,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     this.validateRequiredFields()
   }
 
-  // Instance methods
   public async save(options: SaveOptions = {}): Promise<this> {
     debug(
       'search',
@@ -639,7 +573,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
     const indexName = resolveIndexName((this.constructor as any).indexName)
 
-    // Default wait to false for performance
     const wait = options.wait ?? false
     const createOnly = options.createOnly ?? false
 
@@ -647,11 +580,9 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       throw new Error('createOnly can only be used for new documents')
     }
 
-    // Get changed fields before lifecycle hooks
     const changedFields = this.getChangedFields()
     const saveEvent: SaveEvent = { updated: changedFields, meta: options.meta }
 
-    // Call beforeSave lifecycle hook
     const canSave = await this.beforeSave(saveEvent)
     if (!canSave) {
       logWarn(
@@ -660,15 +591,12 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       return this
     }
 
-    // Apply defaults after beforeSave but before validation
     this.applyDefaults()
 
-    // Validate required fields after defaults are applied
     this.validateRequiredFields()
 
     const now = new Date()
 
-    // Store the current version for optimistic locking before modifying it
     const currentVersion = this.version
 
     debug(
@@ -686,7 +614,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       this.version = 1
       debug('search', `[SearchModel.save] New document - setting version to 1`)
     } else {
-      // Increment version for existing documents
       this.version += 1
       debug(
         'search',
@@ -711,14 +638,12 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     )
 
     try {
-      // Build the URL with optional refresh parameter
       const refreshParam = wait ? '?refresh=wait_for' : ''
       const operation = createOnly ? '_create' : '_doc'
       const url = `/${indexName}/${operation}/${encodeDocumentId(this.id)}${refreshParam}`
 
       const result = await searchService.searchRequest('PUT', url, document)
 
-      // If ES returned a version, update our version to match
       if (result && result._version) {
         this.version = result._version
         debug(
@@ -727,13 +652,10 @@ export abstract class SearchModel<T extends SearchModel<T>> {
         )
       }
 
-      // Call afterSave lifecycle hook before clearing new document flag
       await this.afterSave(saveEvent)
 
-      // Mark as no longer a new document after afterSave has run
       this._isNewDocument = false
 
-      // Clear changed fields after successful save
       this.clearChangedFields()
 
       debug(
@@ -743,7 +665,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       return this
     } catch (error) {
       if (error instanceof VersionConflictError) {
-        // Re-throw version conflicts with detailed version information
         const versionInfo =
           error.currentVersion && error.attemptedVersion
             ? ` Current version in DB: ${error.currentVersion}, Attempted version: ${error.attemptedVersion}, Our version before save: ${currentVersion}`
@@ -763,7 +684,8 @@ export abstract class SearchModel<T extends SearchModel<T>> {
   }
 
   public async delete(options: DeleteOptions = {}): Promise<void> {
-    const { wait = false, requireFound = false, meta } = options
+    if (!options.quiet) options.wait = true
+    const { wait = false, requireFound = false, meta, quiet } = options
 
     if (!this.id) {
       throw new Error('Cannot delete document without ID')
@@ -774,9 +696,8 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
     const indexName = resolveIndexName((this.constructor as any).indexName)
 
-    const deleteEvent: DeleteEvent = { meta }
+    const deleteEvent: DeleteEvent = { meta, quiet }
 
-    // Call beforeDelete lifecycle hook
     await this.beforeDelete(deleteEvent)
 
     try {
@@ -791,7 +712,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
         throw new Error(`${this.constructor.name} ${this.id} was not found for deletion`)
       }
 
-      // Call afterDelete lifecycle hook
       await this.afterDelete(deleteEvent)
     } catch (error) {
       if (error instanceof SearchError) {
@@ -804,7 +724,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     }
   }
 
-  // Convert model instance to JSON for logging/debugging using field decorators
   public toJSON(): any {
     return this.redactVectorFields(this.toSearch())
   }
@@ -844,7 +763,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return redacted
   }
 
-  // Recursively transform nested objects
   private transformObjectValue(
     value: any,
     properties: Record<string, any>
@@ -868,7 +786,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return transformed
   }
 
-  // Transform field value based on type
   private transformFieldValue(
     value: any,
     type: string,
@@ -883,7 +800,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
         if (value instanceof Date) {
           return value.toISOString().split('T')[0]
         }
-        // Also handle string values that might have time component
         if (typeof value === 'string' && value.includes('T')) {
           return value.split('T')[0]
         }
@@ -914,12 +830,8 @@ export abstract class SearchModel<T extends SearchModel<T>> {
         }
         return Array.isArray(value) ? value : []
       case 'stringMap':
-        // Recurse to any depth, coercing leaf values to strings so ES dynamic
-        // auto-mapping indexes each key. Object/array structure is preserved;
-        // ES treats an array of strings like a string, so arrays stay arrays.
         return stringifyMapLeaves(value)
       case 'geoPoint':
-        // Elasticsearch expects { lat: number, lon: number } format
         return { lat: Number(value.lat), lon: Number(value.lon) }
       default:
         return value
@@ -930,13 +842,11 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return JSON.stringify(this.toJSON())
   }
 
-  // Update multiple properties at once without saving
   public update(data: Record<string, any>): this {
     const fieldMetadata = getFieldMetadata(this.constructor.prototype)
     const validFields = new Set(fieldMetadata.map((field) => field.propertyKey))
 
     for (const [key, value] of Object.entries(data)) {
-      // Only update properties that are valid model attributes
       if (validFields.has(key)) {
         ;(this as any)[key] = value
       }
@@ -945,22 +855,18 @@ export abstract class SearchModel<T extends SearchModel<T>> {
     return this
   }
 
-  // Generate Elasticsearch document body based on field decorators
   public toSearch(): Record<string, any> {
     const fieldMetadata = getFieldMetadata(this.constructor.prototype)
     const storage = (this as any)[PRIVATE_STORAGE] || {}
     const doc: Record<string, any> = {}
 
     for (const field of fieldMetadata) {
-      // Access value from private storage or fallback to property
       let value = storage[field.propertyKey] ?? (this as any)[field.propertyKey]
       const options = field.options || {}
 
       if (value !== undefined) {
-        // Transform value based on field type
         value = this.transformFieldValue(value, field.type, options)
 
-        // Apply custom transform function if provided
         if (options.transform) {
           value = options.transform(value)
         }
@@ -969,7 +875,6 @@ export abstract class SearchModel<T extends SearchModel<T>> {
       }
     }
 
-    // Always include _model with the class name for cross-index debugging
     doc._model = this.constructor.name
 
     return doc

@@ -116,10 +116,6 @@ export class SearchModel {
         this._isNewDocument = true;
         const fieldMetadata = getFieldMetadata(this.constructor.prototype);
         const processedData = { ...data };
-        const fieldTypeMap = new Map();
-        for (const field of fieldMetadata) {
-            fieldTypeMap.set(field.propertyKey, field.type);
-        }
         for (const field of fieldMetadata) {
             const value = processedData[field.propertyKey];
             if (value !== undefined && value !== null) {
@@ -138,7 +134,8 @@ export class SearchModel {
                     try {
                         processedData[field.propertyKey] = JSON.parse(value);
                     }
-                    catch (e) {
+                    catch {
+                        processedData[field.propertyKey] = value;
                     }
                 }
             }
@@ -480,7 +477,9 @@ export class SearchModel {
         }
     }
     async delete(options = {}) {
-        const { wait = false, requireFound = false, meta } = options;
+        if (!options.quiet)
+            options.wait = true;
+        const { wait = false, requireFound = false, meta, quiet } = options;
         if (!this.id) {
             throw new Error('Cannot delete document without ID');
         }
@@ -488,7 +487,7 @@ export class SearchModel {
             throw new Error(`IndexName not defined for ${this.constructor.name}`);
         }
         const indexName = resolveIndexName(this.constructor.indexName);
-        const deleteEvent = { meta };
+        const deleteEvent = { meta, quiet };
         await this.beforeDelete(deleteEvent);
         try {
             const refreshParam = wait ? '?refresh=wait_for' : '';

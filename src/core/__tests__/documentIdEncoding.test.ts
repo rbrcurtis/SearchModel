@@ -1,5 +1,5 @@
 import 'reflect-metadata'
-import { Mock } from 'vitest'
+import type { Mock } from 'vitest'
 import { SearchModel } from '../SearchModel'
 import { search } from '../SearchService'
 import { StringType } from '../../decorators'
@@ -87,7 +87,7 @@ describe('model document id url encoding', () => {
     await instance.delete()
 
     const path = recordedPaths().find((p) => p.startsWith('/encoding_model/_doc/'))
-    expect(path).toBe(`/encoding_model/_doc/${ENCODED_ID}`)
+    expect(path).toBe(`/encoding_model/_doc/${ENCODED_ID}?refresh=wait_for`)
   })
 
   it('encodes exactly once with no double encoding', async () => {

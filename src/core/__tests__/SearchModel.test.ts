@@ -1,11 +1,10 @@
 import 'reflect-metadata'
-import { Mocked } from 'vitest'
+import type { Mocked } from 'vitest'
 import { SearchModel } from '../SearchModel'
 import { StringType, NumberType, DateType, BooleanType, VectorType, StringArrayType } from '../../decorators'
 import { search, SearchError, VersionConflictError } from '../SearchService'
 import { id } from '../../utils/id'
 
-// Mock the SearchService module
 vi.mock('../SearchService', async () => {
   const actual = await vi.importActual('../SearchService')
   return {
@@ -18,10 +17,8 @@ vi.mock('../SearchService', async () => {
   }
 })
 
-// Type the mocked search for TypeScript
 const mockedSearch = search as Mocked<typeof search>
 
-// Test model class
 class TestModel extends SearchModel<TestModel> {
   static readonly indexName = 'test-index'
   
@@ -38,7 +35,6 @@ class TestModel extends SearchModel<TestModel> {
   isActive!: boolean
 }
 
-// Test model with lifecycle hooks
 class ModelWithHooks extends SearchModel<ModelWithHooks> {
   static readonly indexName = 'hooks-index'
 
@@ -78,8 +74,6 @@ class VectorSerializationModel extends SearchModel<VectorSerializationModel> {
   embedding?: number[]
 }
 
-// Captures the original-value map seen inside afterSave so tests can assert
-// the change log the hook would build.
 class OriginalValuesModel extends SearchModel<OriginalValuesModel> {
   static readonly indexName = 'original-values-index'
 
@@ -102,7 +96,6 @@ class OriginalValuesModel extends SearchModel<OriginalValuesModel> {
 describe('SearchModel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    // Reset mock functions for each test
     mockedSearch.searchRequest.mockReset()
     mockedSearch.query.mockReset()
     mockedSearch.getById.mockReset()
@@ -111,7 +104,6 @@ describe('SearchModel', () => {
   describe('constructor', () => {
     it('should not apply defaults in constructor (applied during save)', () => {
       const model = new TestModel()
-      // Defaults are not applied in constructor - they're applied during save
       expect(model.id).toBeUndefined()
       expect(model.createdAt).toBeUndefined()
       expect(model.updatedAt).toBeUndefined()
@@ -150,12 +142,11 @@ describe('SearchModel', () => {
     })
 
     it('should parse custom DateType field strings from database', () => {
-      // Simulate loading a document from Elasticsearch where dates are ISO strings
       const dateString = '1990-06-15T10:30:00.000Z'
       const model = new TestModel({
         id: id(),
         name: 'Test User',
-        birthDate: dateString as any, // This should be converted to Date automatically
+        birthDate: dateString as any,
         version: 1
       })
 
@@ -164,7 +155,6 @@ describe('SearchModel', () => {
     })
 
     it('should parse all date fields from database response', () => {
-      // Simulate a full document from Elasticsearch
       const createdAtString = '2023-01-01T00:00:00.000Z'
       const updatedAtString = '2023-06-01T12:00:00.000Z'
       const birthDateString = '1985-03-20T08:15:00.000Z'
@@ -178,12 +168,10 @@ describe('SearchModel', () => {
         version: 5
       })
 
-      // All date fields should be converted to Date objects
       expect(model.createdAt).toBeInstanceOf(Date)
       expect(model.updatedAt).toBeInstanceOf(Date)
       expect(model.birthDate).toBeInstanceOf(Date)
 
-      // Verify the values match
       expect(model.createdAt.toISOString()).toBe(createdAtString)
       expect(model.updatedAt.toISOString()).toBe(updatedAtString)
       expect(model.birthDate.toISOString()).toBe(birthDateString)
@@ -321,14 +309,12 @@ describe('SearchModel', () => {
       error.response = 'Index already exists: resource_already_exists_exception'
       mockedSearch.searchRequest.mockRejectedValue(error)
       
-      // createIndex should not throw when index already exists - it catches this specific error
       await SearchModel.createIndex.call(TestModel as any)
       expect(search.searchRequest).toHaveBeenCalled()
     })
 
     it('should throw error when indexName is not defined', async () => {
       class NoIndexModel extends SearchModel<NoIndexModel> {
-        // No indexName defined
       }
 
       await expect(SearchModel.createIndex.call(NoIndexModel as any))
@@ -455,7 +441,6 @@ describe('SearchModel', () => {
 
       const model = new TestModel({ id: testId, name: 'Test' })
 
-      // Test with wait: false
       await model.save({ wait: false })
       expect(search.searchRequest).toHaveBeenCalledWith(
         'PUT',
@@ -465,7 +450,6 @@ describe('SearchModel', () => {
 
       mockedSearch.searchRequest.mockClear()
 
-      // Test with wait: true (explicit)
       await model.save({ wait: true })
       expect(search.searchRequest).toHaveBeenCalledWith(
         'PUT',
@@ -508,7 +492,7 @@ describe('SearchModel', () => {
       
       expect(search.searchRequest).toHaveBeenCalledWith(
         'DELETE',
-        `/test-index/_doc/${testId}`
+        `/test-index/_doc/${testId}?refresh=wait_for`
       )
     })
 
@@ -562,7 +546,6 @@ describe('SearchModel', () => {
 
     it('should throw error when indexName is not defined', async () => {
       class NoIndexModel extends SearchModel<NoIndexModel> {
-        // No indexName defined
       }
 
       const model = new NoIndexModel({ id: id() })
@@ -757,9 +740,6 @@ describe('SearchModel', () => {
   })
 
   describe('original value tracking', () => {
-    // The appointment change log reads getOriginalValues() in afterSave to
-    // build from/to diffs, so the original must be the value before the
-    // FIRST change and survive later changes to the same field.
     it('records the original value and keeps it across multiple changes', () => {
       const model = new TestModel({ id: id(), name: 'a', version: 1 })
       model['clearChangedFields']()
@@ -770,22 +750,18 @@ describe('SearchModel', () => {
       expect(model.getOriginalValues()).toEqual({ name: 'a' })
     })
 
-    // Reverting a field must clear its dirty state so no bogus change-log
-    // entry is written when a save ends up not changing anything.
     it('drops a field from changes when reverted to its original value', () => {
       const model = new TestModel({ id: id(), name: 'a', score: 1, version: 1 })
       model['clearChangedFields']()
 
       model.name = 'b'
       model.score = 2
-      model.name = 'a' // revert
+      model.name = 'a'
 
       expect(model['getChangedFields']()).toEqual(['score'])
       expect(model.getOriginalValues()).toEqual({ score: 1 })
     })
 
-    // Ryan required getOriginalValues() to return a copy so callers cannot
-    // corrupt the model's own change tracking.
     it('returns a copy that cannot mutate internal tracking', () => {
       const model = new TestModel({ id: id(), name: 'a', version: 1 })
       model['clearChangedFields']()
@@ -798,8 +774,6 @@ describe('SearchModel', () => {
       expect(model.getOriginalValues()).toEqual({ name: 'a' })
     })
 
-    // Provider add/remove is an in-place array mutation; the change log needs
-    // the array as it was before the first mutation.
     it('records the pre-mutation array on in-place mutation', () => {
       const model = new OriginalValuesModel({ id: id(), tags: ['a', 'b'], version: 1 })
       model['clearChangedFields']()
@@ -809,9 +783,6 @@ describe('SearchModel', () => {
       expect(model.getOriginalValues()).toEqual({ tags: ['a', 'b'] })
     })
 
-    // The hook contract: original values are visible inside afterSave and
-    // cleared once save completes. version is auto-managed bookkeeping and is
-    // never tracked, so it must not leak into the change log.
     it('exposes original values in afterSave, excludes version, and clears after save', async () => {
       const testId = id()
       mockedSearch.searchRequest.mockResolvedValue({ _id: testId, _version: 2 })
@@ -884,7 +855,6 @@ describe('SearchModel', () => {
         birthDate,
         isActive: true
       }))
-      // Dates survive as Date instances for the consumers (e.g. GraphQL scalars)
       expect(plain.birthDate).toBeInstanceOf(Date)
     })
 
